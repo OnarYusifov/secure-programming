@@ -43,7 +43,7 @@ def test_format_known_answer() -> None:
 def test_format_parse_round_trip() -> None:
     for _ in range(200):
         raw = new_recovery_key()
-        assert parse_recovery_key(format_recovery_key(raw)) == raw
+        assert parse_recovery_key(format_recovery_key(raw)) == bytes(raw)
 
 
 @pytest.mark.parametrize(
@@ -59,7 +59,7 @@ def test_format_parse_round_trip() -> None:
 def test_parse_ignores_case_spaces_and_dashes(transform: Callable[[str], str]) -> None:
     raw = new_recovery_key()
     typed = transform(format_recovery_key(raw))
-    assert parse_recovery_key(typed) == raw
+    assert parse_recovery_key(typed) == bytes(raw)
 
 
 @pytest.mark.parametrize(

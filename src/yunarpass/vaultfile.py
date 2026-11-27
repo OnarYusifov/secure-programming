@@ -347,7 +347,7 @@ def _unwrap(kek: bytearray, sealed: Sealed, aad: bytes) -> bytearray:
 
 
 def create(
-    username: str, password: str, recovery_key: bytes, body: Body
+    username: str, password: str, recovery_key: Key, body: Body
 ) -> tuple[VaultFile, bytearray]:
     """Build a new vault: fresh vault ID, DEK, salts and nonces.
 
@@ -396,13 +396,13 @@ def rewrap_password(vault: VaultFile, dek: Key, password: str) -> VaultFile:
     return VaultFile(header, password_dek, vault.recovery_dek, vault.body)
 
 
-def unlock_with_recovery_key(vault: VaultFile, recovery_key: bytes) -> bytearray:
+def unlock_with_recovery_key(vault: VaultFile, recovery_key: Key) -> bytearray:
     """Return the DEK if the recovery key is right; otherwise raise CryptoError."""
     kek = crypto.derive_recovery_kek(recovery_key, vault.header.recovery_salt)
     return _unwrap(kek, vault.recovery_dek, vault.header.recovery_aad())
 
 
-def rewrap_recovery(vault: VaultFile, dek: Key, recovery_key: bytes) -> VaultFile:
+def rewrap_recovery(vault: VaultFile, dek: Key, recovery_key: Key) -> VaultFile:
     """The vault with the DEK wrapped under a new recovery key (UC8).
 
     The recovery copy gets a fresh HKDF salt. The body and the password copy

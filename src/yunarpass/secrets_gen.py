@@ -10,6 +10,7 @@ import secrets
 import string
 
 from yunarpass.crypto import RECOVERY_KEY_BYTES
+from yunarpass.memory import SecretBuffer, random_secret
 
 # --- Recovery key (UC1, UC8, T5) ---------------------------------------------
 
@@ -23,14 +24,18 @@ RECOVERY_KEY_GROUP = 4
 _RECOVERY_INPUT = re.compile(r"[A-Za-z2-7 -]{1,64}")
 
 
-def new_recovery_key() -> bytes:
-    """Return 160 random bits for a new recovery key."""
-    return secrets.token_bytes(RECOVERY_KEY_BYTES)
+def new_recovery_key() -> SecretBuffer:
+    """Return 160 random bits for a new recovery key, in a locked buffer (T13, T14).
+
+    The text form from format_recovery_key() is a str, which cannot be wiped;
+    the user must see it once to write it down.
+    """
+    return random_secret(RECOVERY_KEY_BYTES)
 
 
-def format_recovery_key(raw: bytes) -> str:
+def format_recovery_key(raw: bytes | bytearray) -> str:
     """Format a recovery key for writing down: ABCD-EFGH-... (8 groups of 4)."""
-    if not isinstance(raw, bytes) or len(raw) != RECOVERY_KEY_BYTES:
+    if not isinstance(raw, bytes | bytearray) or len(raw) != RECOVERY_KEY_BYTES:
         raise ValueError("a recovery key is 20 bytes")
     text = base64.b32encode(raw).decode("ascii")
     groups = (text[i : i + RECOVERY_KEY_GROUP] for i in range(0, len(text), RECOVERY_KEY_GROUP))

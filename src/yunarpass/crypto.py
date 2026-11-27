@@ -10,10 +10,11 @@ Implements the scheme in DESIGN.md §4:
 Every failure raises CryptoError without detail, so a caller cannot tell a wrong
 password from a tampered file (T4, T7, T8).
 
-Keys are returned as bytearrays that the caller overwrites with wipe() when it
-is done (T13). The KDF and the DEK unwrap write straight into those buffers, so
-these keys never exist as immutable bytes in Python. This is best effort only:
-the library may hold internal copies that Python cannot reach.
+Keys are returned as SecretBuffers (memory.py): bytearrays that are locked in
+RAM and cannot move, which the caller overwrites with wipe() when it is done
+(T13, T14). The KDF, the DEK unwrap and the CSPRNG write straight into those
+buffers, so these keys never exist as immutable bytes in Python. This is best
+effort only: the library may hold internal copies that Python cannot reach.
 """
 
 import secrets
@@ -26,6 +27,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from yunarpass.memory import SecretBuffer, random_secret
 
 KEY_BYTES = 32  # AES-256
 NONCE_BYTES = 12  # 96-bit GCM nonce
@@ -121,16 +124,26 @@ def _check_sealed(nonce: bytes, ct: bytes) -> None:
 
 
 def wipe(buf: bytearray) -> None:
-    """Overwrite a key buffer with zeros, in place (best effort, T13)."""
-    buf[:] = bytes(len(buf))
+    """Overwrite a key buffer with zeros, in place (best effort, T13).
+
+    A SecretBuffer is also unlocked from RAM.
+    """
+    if isinstance(buf, SecretBuffer):
+        buf.wipe()
+    else:
+        buf[:] = bytes(len(buf))
 
 
-def new_key() -> bytearray:
-    """Return a fresh random 256-bit key (a DEK) from the OS CSPRNG."""
-    return bytearray(secrets.token_bytes(KEY_BYTES))
+def new_key() -> SecretBuffer:
+    """Return a fresh random 256-bit key (a DEK) from the OS CSPRNG.
+
+    The random bytes go straight into the locked buffer, never into a bytes
+    object that could not be wiped.
+    """
+    return random_secret(KEY_BYTES)
 
 
-def derive_kek(password: str, params: KdfParams) -> bytearray:
+def derive_kek(password: str, params: KdfParams) -> SecretBuffer:
     """Derive the 32-byte KEK from a master password with Argon2id.
 
     The password is NFC-normalized and then UTF-8 encoded, so the same password
@@ -148,12 +161,16 @@ def derive_kek(password: str, params: KdfParams) -> bytearray:
         lanes=params.lanes,
         memory_cost=params.memory_kib,
     )
-    kek = bytearray(KEY_BYTES)
-    kdf.derive_into(secret, kek)
+    kek = SecretBuffer(KEY_BYTES)
+    try:
+        kdf.derive_into(secret, kek)
+    except BaseException:
+        kek.wipe()
+        raise
     return kek
 
 
-def derive_recovery_kek(recovery_key: Key, salt: bytes) -> bytearray:
+def derive_recovery_kek(recovery_key: Key, salt: bytes) -> SecretBuffer:
     """Derive the 32-byte recovery KEK from the recovery key with HKDF-SHA256.
 
     A slow KDF is not needed here: the recovery key is 160 random bits, so there
@@ -164,8 +181,12 @@ def derive_recovery_kek(recovery_key: Key, salt: bytes) -> bytearray:
     if not isinstance(salt, bytes) or len(salt) != SALT_BYTES:
         raise CryptoError
     hkdf = HKDF(algorithm=hashes.SHA256(), length=KEY_BYTES, salt=salt, info=RECOVERY_KEK_INFO)
-    kek = bytearray(KEY_BYTES)
-    hkdf.derive_into(recovery_key, kek)
+    kek = SecretBuffer(KEY_BYTES)
+    try:
+        hkdf.derive_into(recovery_key, kek)
+    except BaseException:
+        kek.wipe()
+        raise
     return kek
 
 
@@ -194,14 +215,14 @@ def wrap_dek(kek: Key, dek: Key, aad: bytes) -> Sealed:
     return encrypt(kek, dek, aad)  # no bytes() copy of the DEK
 
 
-def unwrap_dek(kek: Key, nonce: bytes, ct: bytes, aad: bytes) -> bytearray:
-    """Decrypt a wrapped DEK straight into a new buffer the caller must wipe()."""
+def unwrap_dek(kek: Key, nonce: bytes, ct: bytes, aad: bytes) -> SecretBuffer:
+    """Decrypt a wrapped DEK straight into a new locked buffer the caller must wipe()."""
     _check_key(kek)
     _check_aad(aad)
     _check_sealed(nonce, ct)
     if len(ct) != KEY_BYTES + TAG_BYTES:
         raise CryptoError
-    dek = bytearray(KEY_BYTES)
+    dek = SecretBuffer(KEY_BYTES)
     try:
         AESGCM(kek).decrypt_into(nonce, ct, aad, dek)
     except InvalidTag:
