@@ -43,6 +43,26 @@ def test_refused_passwords_name_the_rule(password: str, rule: str) -> None:
         assert password not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "char",
+    ["\x00", "\t", "\n", "\r", "\x1b", "\x7f", "\x85", " ", "‮", "\ud800"],
+    ids=["NUL", "TAB", "LF", "CR", "ESC", "DEL", "NEL", "LSEP", "RLO", "surrogate"],
+)
+def test_a_control_character_is_refused(char: str) -> None:
+    # The same rule as for an entry's password: what output would remove,
+    # input refuses. A lone surrogate also cannot be encoded for the KDF.
+    password = "correct horse" + char + "battery staple"
+    with pytest.raises(PolicyError, match="control character") as caught:
+        policy.check_master_password(password)
+    assert password not in str(caught.value)
+
+
+@pytest.mark.parametrize("value", [None, 123456789012, b"correct horse battery"])
+def test_a_password_that_is_not_text_is_refused(value: object) -> None:
+    with pytest.raises(PolicyError, match="not text"):
+        policy.check_master_password(value)  # type: ignore[arg-type]
+
+
 def test_the_common_list_is_complete_and_ignores_case() -> None:
     assert len(policy._common_passwords()) > 9900
     for password in ("password", "123456", "qwerty", "PASSWORD", "Dragon"):
