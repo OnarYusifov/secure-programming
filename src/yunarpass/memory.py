@@ -135,12 +135,13 @@ def _unlock_pages(pages: list[int]) -> None:
     """Give back pages from _lock_pages(); unlock each one that no buffer uses now."""
     with _pages_lock:
         for page in pages:
-            users = _page_users[page] - 1
-            if users:
+            users = _page_users.get(page, 0) - 1
+            if users > 0:
                 _page_users[page] = users
-            else:
+            elif users == 0:
                 del _page_users[page]
                 _os_unlock(page, _PAGE_BYTES)
+            # users < 0: the page was not counted, so there is nothing to give back.
 
 
 def _zero(address: int, size: int) -> None:
