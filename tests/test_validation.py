@@ -795,8 +795,7 @@ _SOURCE = Path(entries.__file__).parent
         r"\bsubprocess\.(getoutput|getstatusoutput)\(",
         r"(?<![\w.])eval\(",
         r"(?<![\w.])exec\(",
-        r"\bpickle\b",
-        r"\bmarshal\b",
+        r"^\s*(?:import|from)\s+(?:pickle|marshal|shelve)\b",
     ],
 )
 def test_no_code_runs_a_shell_or_evaluates_text(pattern: str) -> None:

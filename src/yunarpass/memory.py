@@ -161,9 +161,7 @@ class SecretBuffer(bytearray):
         super().__init__(size)
         # While this view exists the bytearray cannot be resized, so its
         # memory never moves (and no copy is left at an old address).
-        self._view: ctypes.Array[ctypes.c_char] | None = (ctypes.c_char * size).from_buffer(
-            self
-        )
+        self._view: ctypes.Array[ctypes.c_char] | None = (ctypes.c_char * size).from_buffer(self)
         self._address = ctypes.addressof(self._view)
         self._pages = _lock_pages(self._address, size)
         self.locked = len(self._pages) == len(_page_starts(self._address, size))

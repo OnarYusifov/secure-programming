@@ -322,9 +322,7 @@ def test_every_kek_is_wiped_after_a_password_change(
     session.close()
 
 
-def test_every_kek_is_wiped_after_a_recovery(
-    accounts: Accounts, keks: list[SecretBuffer]
-) -> None:
+def test_every_kek_is_wiped_after_a_recovery(accounts: Accounts, keks: list[SecretBuffer]) -> None:
     shown = accounts.register("alice", PASSWORD)
     keks.clear()
     session, _ = accounts.recover("alice", shown, NEW_PASSWORD)
