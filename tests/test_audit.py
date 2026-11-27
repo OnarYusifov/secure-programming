@@ -238,3 +238,12 @@ def test_an_error_on_a_thread_is_logged_by_class_and_prints_nothing(
     (line,) = lines(data_dir)
     assert (line["event"], line["outcome"], line["error"]) == ("error", FAILURE, "OSError")
     assert "secret-path" not in (data_dir.path / LOG_FILE).read_text("ascii")
+
+
+def test_a_write_that_makes_no_progress_ends_the_loop(
+    data_dir: DataDir, log: AuditLog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "write", lambda fd, data: 0)
+    with pytest.raises(StorageError):
+        data_dir.append_log(b"x\n")
+    log.record("login", SUCCESS, user="alice")  # the log stays silent

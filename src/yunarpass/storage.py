@@ -164,9 +164,13 @@ def _open_log(path: Path) -> int:
 
 
 def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte. A write that makes no progress is an error, so the loop ends."""
     view = memoryview(data)
     while view:
-        view = view[os.write(fd, view) :]
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("a write made no progress")
+        view = view[written:]
 
 
 def _rename_over(temp: Path, target: Path) -> None:
