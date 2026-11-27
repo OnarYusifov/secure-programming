@@ -39,6 +39,13 @@ DEFAULT_DIR_NAME = ".yunarpass"
 USERS_FILE = "users.json"
 BACKUP_SUFFIX = ".bak"
 
+# The audit log (audit.py). It is the only file that grows by appending. At
+# MAX_LOG_BYTES it becomes LOG_FILE_OLD, which replaces the older one, so the
+# log never takes more than twice that on the disk.
+LOG_FILE = "audit.log"
+LOG_FILE_OLD = "audit.log.1"
+MAX_LOG_BYTES = 1024 * 1024
+
 # Far above any real vault, which is a few hundred KiB even with thousands of
 # entries. It stops a planted multi-gigabyte file from exhausting memory.
 MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -52,8 +59,10 @@ if sys.platform == "win32":
     # Binary: in text mode the C runtime would translate line ends and stop
     # reading at the first Ctrl-Z byte.
     _READ_FLAGS = os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT
+    _APPEND_FLAGS = os.O_WRONLY | os.O_APPEND | os.O_BINARY | os.O_NOINHERIT
 else:
     _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    _APPEND_FLAGS = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def vault_file_name(vault_id: str) -> str:
@@ -97,8 +106,12 @@ def _read_at_most(fd: int, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def _read_private(path: Path) -> bytes | None:
-    """Read a regular, private, single-link file, or return None if it does not exist."""
+def _open_checked(path: Path, flags: int) -> int | None:
+    """Open a regular, private, single-link file, or return None if it does not exist.
+
+    The pattern is lstat, open, fstat, compare: the file that is opened must be
+    the file that was checked (T11). Returns a file descriptor the caller closes.
+    """
     try:
         before = os.lstat(path)  # lstat: a link is seen as a link, not followed
     except FileNotFoundError:
@@ -106,7 +119,7 @@ def _read_private(path: Path) -> bytes | None:
     if not stat.S_ISREG(before.st_mode) or _is_reparse_point(before):
         raise UnsafeFileError("a data file is a link or not a regular file")
     try:
-        fd = os.open(path, _READ_FLAGS)
+        fd = os.open(path, flags)
     except OSError as error:
         if error.errno == errno.ELOOP:  # O_NOFOLLOW: it became a symlink after the lstat
             raise UnsafeFileError("a data file is a link or not a regular file") from None
@@ -120,11 +133,40 @@ def _read_private(path: Path) -> bytes | None:
         if after.st_nlink != 1:
             raise UnsafeFileError("a data file has a second name (a hard link)")
         fsperm.check_private_fd(fd)
-        if after.st_size > MAX_FILE_BYTES:
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_private(path: Path) -> bytes | None:
+    """Read a regular, private, single-link file, or return None if it does not exist."""
+    fd = _open_checked(path, _READ_FLAGS)
+    if fd is None:
+        return None
+    try:
+        if os.fstat(fd).st_size > MAX_FILE_BYTES:
             raise StorageError("a data file is too large")
         return _read_at_most(fd, MAX_FILE_BYTES)
     finally:
         os.close(fd)
+
+
+def _open_log(path: Path) -> int:
+    """Open the log for appending, or create it private and empty if it does not exist."""
+    for _ in range(2):  # a second try if another process created it in between
+        fd = _open_checked(path, _APPEND_FLAGS)
+        if fd is not None:
+            return fd
+        with contextlib.suppress(FileExistsError):
+            return fsperm.create_private_file(path)
+    raise StorageError("the audit log could not be opened")
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
 
 
 def _rename_over(temp: Path, target: Path) -> None:
@@ -219,3 +261,33 @@ class DataDir:
             _replace(self.path, name, data)
         except OSError:
             raise StorageError("a data file could not be written") from None
+
+    def append_log(self, line: bytes) -> None:
+        """Add one line at the end of the audit log, with the same checks as a read.
+
+        The log is created owner-only. A log that is a link, has a second
+        name or is open to other users is refused, never written to (T11,
+        T12). When the line would make the log larger than MAX_LOG_BYTES, the
+        log becomes LOG_FILE_OLD and a new one is started.
+        """
+        if not 0 < len(line) <= MAX_LOG_BYTES:
+            raise ValueError("a log line must have 1 to MAX_LOG_BYTES bytes")
+        path = self.path / LOG_FILE
+        try:
+            fd = _open_log(path)
+            try:
+                size = os.fstat(fd).st_size
+            except BaseException:
+                os.close(fd)
+                raise
+            if size + len(line) > MAX_LOG_BYTES:
+                # Closed first: Windows cannot rename a file that is open.
+                os.close(fd)
+                path.replace(self.path / LOG_FILE_OLD)
+                fd = _open_log(path)
+            try:
+                _write_all(fd, line)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise StorageError("the audit log could not be written") from None
