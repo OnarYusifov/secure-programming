@@ -154,4 +154,74 @@ Remove-Item -Recurse -Force $env:YUNARPASS_HOME
 
 ## Checkpoint 3: near-final state
 
-Due 20 Nov 2026. Not started.
+Due 27 Nov 2026 (Moodle). **Done** on `main` on 27 Nov 2026. Tracked in the
+[CP3 milestone](https://github.com/OnarYusifov/secure-programming/milestone/2), issues #64–#69.
+
+### The brief, requirement by requirement
+
+| CP3 brief (Projects.pdf §4.4.3) | Evidence |
+|---|---|
+| Secure memory handling completed | Every key (the KEK, the recovery KEK, the DEK and a new recovery key) lives in a `SecretBuffer`: locked in RAM with `VirtualLock` or `mlock`, so it never reaches the pagefile or swap; pinned, so it cannot move; zeroed with `memset` by `wipe()`, and by the garbage collector if a caller forgot. A new DEK goes from the OS CSPRNG straight into its buffer. At startup crash dumps and Python's fault handler are off; on Linux the process is not dumpable. Lengths are checked before they reach `ctypes`. Code: `memory.py`, `crypto.py`, `cli.main`. Tests: `test_memory.py` (29 functions), for example `test_every_kek_is_wiped_after_a_password_change`, `test_a_buffer_is_locked_in_ram`, `test_harden_process_switches_off_crash_dumps`. DESIGN.md T13, T14, D17, D23 |
+| Full input validation and sanitization on all fields | Allow-lists and limits for every input (README, DESIGN.md §4), the output sanitizer on every printed line, strict parsers for every file. New: the master password refuses unsafe characters (D18), a surrogate pair typed at a masked prompt is joined (D19), the minimum length is 15 (D22). Tests: `test_validation.py` (39 functions, 467 cases) walks every input at and beyond its limits, with control characters, escape sequences, bidirectional controls, lone surrogates and format-string lookalikes; `test_fuzz.py` sends 2000 seeded mutations to each parser |
+| Structured logging of key events and secure error handling | `audit.log`: one JSON line per event (register, login, lock, passwd, recover, entry changes, copies, refusals, errors) with allow-listed fields only. A failed login names the user only if the account exists; errors are logged by class name, also from other threads; the user sees one generic message. Code: `audit.py`, `storage.DataDir.append_log`. Tests: `test_audit.py` (17), and `test_cli.py::test_every_command_is_logged_and_no_secret_reaches_the_log`, which runs every command and then searches the log for each secret it typed. DESIGN.md T17, D20 |
+| Per-user access control enforced on every record operation | Before every operation on the entries and before `passwd`, the session checks, deny by default, that `users.json` still maps the account to the vault and that the vault names the account. A refusal closes the session, zeroes the DEK and is logged; entry IDs of another vault fail like IDs that do not exist. Code: `session.Session._authorize`, `users.Accounts._owns`. Tests: `test_access.py`, with two users in one data directory and every operation tried after the account was removed or remapped. DESIGN.md T30, D21 |
+| Test cases written and passing, including input-validation edge cases and memory-handling checks | 494 test functions, 1351 tests: 1347 pass on Windows and 4 are skipped there (Linux and macOS only). See *Tests and checks* below |
+| Draft report covering the Introduction, Implementation, Security Analysis and Conclusion | [REPORT.md](REPORT.md) |
+
+### Tests and checks
+
+Run on 27 Nov 2026 on Windows 11 with Python 3.14, with `scripts/check.ps1`:
+
+- `pytest`: 1347 passed, 4 skipped. Branch coverage of this one run: 95% (1975 statements, 426
+  branches); code that runs only on Linux counts as not covered here.
+- `ruff` (lint and format), `mypy --strict`, `bandit`: no findings.
+- `pip-audit`: one advisory, GHSA-xmj3-9gf7-h52w in `setuptools` 84.0.0. Both lock files now pin
+  84.2.1, and the audit is clean.
+- Mutation fuzzing: 14 000 seeded cases over seven parsers; each raised only its own documented
+  error.
+
+The GitHub Actions pipeline was paused for this checkpoint, so the checks ran on the development
+machine, and the test matrix did not run on Linux. The Linux code of `memory.py` (`mlock`, the core
+limit, `prctl`) was checked by hand in WSL Ubuntu 24.04.
+
+### Changes since Checkpoint 2
+
+Each change with its reason is in [DESIGN.md §6](DESIGN.md#6-as-built), D17–D24.
+
+- New: the audit log (D20), the ownership check on every record operation (D21, new threat T30),
+  locked key buffers and process hardening (D17).
+- Found by the new tests: unsafe characters in the master password (D18) and emoji at a masked
+  prompt on Windows (D19).
+- From a review against the course lectures (D23): the master-password minimum is 15 (D22,
+  NIST SP 800-63B-4); lengths are bounded before `ctypes`; the fault handler is off; the log's write
+  loop cannot spin; fuzz tests; a local check script; the `setuptools` update.
+- Scope: TOTP secrets, SSH keys and the desktop GUI are not part of this version (D24). The GUI
+  issues (#43–#53) are closed as not planned.
+- Release checksums and a build-provenance attestation were published with v0.1.0 (#62), which
+  closes the T24 gap.
+
+### Known gaps and residual risks
+
+For the final submission (4 Dec 2026):
+
+- The report as a PDF in the TalTech thesis format, a user manual, and a document with the test
+  cases and their results (Projects.pdf §4.3).
+- A test run on Linux, in CI or by hand.
+
+Accepted, each in [DESIGN.md §3](DESIGN.md#3-threat-model): the list of Checkpoint 2 stays, plus:
+
+- Python strings (the master password as typed, the decrypted entries) cannot be overwritten (T13).
+- Memory locking is best effort; if the OS refuses, a key buffer works unlocked (T14).
+- A change to `users.json` between the ownership check and the operation lets one operation through,
+  on data the user could already read (T30).
+
+### Demo additions
+
+After the Checkpoint 2 demo, with the same throwaway data directory:
+
+| # | Type | Expect | Shows |
+|---|---|---|---|
+| 1 | `register`, `bob`, a 14-character password | `Error: the master password must have at least 15 characters.` | Policy (T1, D22) |
+| 2 | In PowerShell: `Get-Content $env:YUNARPASS_HOME\audit.log`, then `Select-String -Path $env:YUNARPASS_HOME\audit.log -Pattern bank, github, example -SimpleMatch` | One JSON line per event, with usernames and entry IDs; the search finds nothing | Audit log without secrets (T17) |
+| 3 | Log in as `alice` in one window. In a second window: `$u = "$env:YUNARPASS_HOME\users.json"; (Get-Content $u -Raw) -replace '"alice"', '"alice2"' \| Set-Content $u -NoNewline -Encoding ascii`. Back in the first window: `list` | `Error: this account does not own the vault any more, so it was locked; log in again.` and `Vault locked.`; the log shows `access.denied`. Put `"alice"` back the same way | Ownership check on every operation (T30) |
+| 4 | `.venv\Scripts\python -c "from yunarpass import memory; print(memory.SecretBuffer(32))"`, then `.venv\Scripts\python -m pytest tests/test_memory.py tests/test_fuzz.py -q` | `<SecretBuffer: 32 bytes>`, never the content; the tests pass | Secure memory, fuzzing |
