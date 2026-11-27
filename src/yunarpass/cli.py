@@ -35,7 +35,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from yunarpass import __version__, audit, entries, policy, secrets_gen
+from yunarpass import __version__, audit, entries, memory, policy, secrets_gen
 from yunarpass.autolock import IdleTimer
 from yunarpass.clipboard import (
     CallLater,
@@ -717,6 +717,8 @@ takes no command-line arguments, so no secret is ever typed into the shell.
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the program. Returns the exit status."""
+    # First of all: no crash dump may write the keys to disk (T14).
+    memory.harden_process()
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["--version"]:
         print(f"yunarpass {__version__}")
