@@ -32,6 +32,7 @@ cryptography library may keep its own copies of a key. See DESIGN.md, T13.
 
 import contextlib
 import ctypes
+import faulthandler
 import mmap
 import sys
 import threading
@@ -83,6 +84,16 @@ PR_SET_DUMPABLE = 4
 NO_CRASH_DIALOG = "no-crash-dialog"
 NO_CORE_DUMPS = "no-core-dumps"
 NOT_DUMPABLE = "not-dumpable"
+NO_FAULT_TRACEBACK = "no-fault-traceback"
+
+# Windows ULONG, the type of BCryptGenRandom's length, is 32 bits wide. ctypes
+# does not check the range: a larger Python int would be cut to its low 32
+# bits, and the call would fill less than the buffer (integer truncation, as
+# in CVE-2025-27363). So every length is checked against it first.
+_MAX_ULONG = 2**32 - 1
+# Key material is a few dozen bytes. The limit keeps a wrong size from
+# locking a large part of RAM.
+MAX_SECRET_BYTES = 1024 * 1024
 
 _PAGE_BYTES = mmap.PAGESIZE
 
@@ -156,8 +167,8 @@ class SecretBuffer(bytearray):
     """A bytearray for key material: locked in RAM, pinned, zeroed by wipe()."""
 
     def __init__(self, size: int) -> None:
-        if not isinstance(size, int) or isinstance(size, bool) or size < 1:
-            raise ValueError("a secret buffer has at least one byte")
+        if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= MAX_SECRET_BYTES:
+            raise ValueError("a secret buffer has 1 to MAX_SECRET_BYTES bytes")
         super().__init__(size)
         # While this view exists the bytearray cannot be resized, so its
         # memory never moves (and no copy is left at an old address).
@@ -198,9 +209,13 @@ def fill_random(buf: bytearray) -> None:
     """Fill buf with bytes from the OS CSPRNG, in place.
 
     The bytes go straight into buf; they never exist as a bytes object.
-    Raises OSError if the OS random number generator fails.
+    Raises OSError if the OS random number generator fails, and ValueError if
+    buf is empty or too long for the OS call.
     """
     size = len(buf)
+    # Both bounds before the length reaches C (Integer Security).
+    if not 0 < size <= _MAX_ULONG:
+        raise ValueError("the buffer size is out of range for the random number generator")
     if sys.platform == "win32":
         view = (ctypes.c_char * size).from_buffer(buf)
         try:
@@ -245,9 +260,15 @@ def harden_process() -> frozenset[str]:
     - Windows: no critical-error boxes and no crash dialog of Windows Error
       Reporting, which would offer to send a dump of the process.
 
+    - Everywhere: Python's fault handler is off, so a crash does not print a
+      traceback with file paths and code lines (Week 9: no stack traces).
+
     Returns the names of the measures that took effect.
     """
     done: set[str] = set()
+    faulthandler.disable()
+    if not faulthandler.is_enabled():
+        done.add(NO_FAULT_TRACEBACK)
     if sys.platform == "win32":
         with contextlib.suppress(OSError, AttributeError):
             mode = _kernel32.GetErrorMode()

@@ -37,7 +37,7 @@ def test_a_new_buffer_is_zero_filled() -> None:
 
 @pytest.mark.parametrize("size", [0, -1, True, 1.5, "32"])
 def test_a_buffer_needs_a_positive_whole_size(size: object) -> None:
-    with pytest.raises(ValueError, match="at least one byte"):
+    with pytest.raises(ValueError, match="1 to MAX_SECRET_BYTES bytes"):
         SecretBuffer(size)  # type: ignore[arg-type]
 
 
@@ -358,7 +358,10 @@ _CHILD = textwrap.dedent(
     import sys
     from yunarpass import memory
 
+    import faulthandler
+    assert faulthandler.is_enabled()  # the child starts with -X faulthandler
     done = sorted(memory.harden_process())
+    assert not faulthandler.is_enabled()
     if sys.platform == "win32":
         import ctypes
         state = ctypes.WinDLL("kernel32").GetErrorMode() & 3
@@ -377,15 +380,37 @@ def test_harden_process_switches_off_crash_dumps() -> None:
     # In a child process: the limits cannot be raised again once they are set.
     env = dict(os.environ, PYTHONPATH=str(Path(memory.__file__).parents[1]))
     result = subprocess.run(  # noqa: S603 - our own interpreter and code
-        [sys.executable, "-c", _CHILD], capture_output=True, text=True, check=True, env=env
+        [sys.executable, "-X", "faulthandler", "-c", _CHILD],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
     )
     output = result.stdout.strip()
     if sys.platform == "win32":
-        assert output == "['no-crash-dialog'] 3"
+        assert output == "['no-crash-dialog', 'no-fault-traceback'] 3"
     elif sys.platform == "linux":
-        assert output == "['no-core-dumps', 'not-dumpable'] [0, 0, 0]"
+        assert output == "['no-core-dumps', 'no-fault-traceback', 'not-dumpable'] [0, 0, 0]"
     else:
-        assert output == "['no-core-dumps'] [0, 0]"
+        assert output == "['no-core-dumps', 'no-fault-traceback'] [0, 0]"
+
+
+class _Huge:
+    """Says it is 2**32 bytes long: one more than a Windows ULONG can hold."""
+
+    def __len__(self) -> int:
+        return 2**32
+
+
+@pytest.mark.parametrize("buf", [bytearray(), _Huge()], ids=["empty", "over-ulong"])
+def test_a_length_out_of_range_never_reaches_the_os_call(buf: object) -> None:
+    with pytest.raises(ValueError, match="out of range"):
+        memory.fill_random(buf)  # type: ignore[arg-type]
+
+
+def test_a_secret_buffer_has_an_upper_size_limit() -> None:
+    with pytest.raises(ValueError):
+        SecretBuffer(memory.MAX_SECRET_BYTES + 1)
 
 
 def test_main_hardens_the_process_first(monkeypatch: pytest.MonkeyPatch) -> None:
