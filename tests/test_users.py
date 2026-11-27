@@ -17,7 +17,7 @@ from yunarpass import crypto, entries, fsperm, secrets_gen, storage, users, vaul
 from yunarpass.crypto import CryptoError, KdfParams
 from yunarpass.policy import PolicyError
 from yunarpass.session import Session, VaultChangedError, VaultLockedError
-from yunarpass.storage import USERS_FILE, DataDir, StorageError
+from yunarpass.storage import LOG_FILE, USERS_FILE, DataDir, StorageError
 from yunarpass.users import AccountError, Accounts, Backoff, LoginError, WrongPasswordError
 from yunarpass.vaultfile import Body, VaultFile, VaultFormatError
 
@@ -58,12 +58,17 @@ def accounts(tmp_path: Path, clock: FakeClock) -> Accounts:
     return Accounts(DataDir.open(tmp_path / "data"), Backoff(clock.time, clock.sleep))
 
 
+def _vault_files(accounts: Accounts) -> list[Path]:
+    """The data files, without the audit log, which every attempt adds to."""
+    return [p for p in accounts.data_dir.path.iterdir() if not p.name.startswith(LOG_FILE)]
+
+
 def file_names(accounts: Accounts) -> list[str]:
-    return sorted(path.name for path in accounts.data_dir.path.iterdir())
+    return sorted(path.name for path in _vault_files(accounts))
 
 
 def contents(accounts: Accounts) -> dict[str, bytes]:
-    return {path.name: path.read_bytes() for path in accounts.data_dir.path.iterdir()}
+    return {path.name: path.read_bytes() for path in _vault_files(accounts)}
 
 
 def index(accounts: Accounts) -> dict[str, str]:
@@ -851,9 +856,9 @@ def test_a_recovery_is_refused_if_another_session_saved_meanwhile(
     closed: list[Session] = []
     close = Session.close
 
-    def logged_close(self: Session) -> None:
+    def logged_close(self: Session, reason: str = "command") -> None:
         closed.append(self)
-        close(self)
+        close(self, reason)
 
     monkeypatch.setattr(Session, "close", logged_close)
     with pytest.raises(VaultChangedError):

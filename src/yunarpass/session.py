@@ -18,6 +18,9 @@ this session loaded or last saved. If another session of the same account
 saved in between (a second prompt, or the CLI and the GUI open together), the
 save is refused rather than overwriting that change (T28).
 
+Every change, every copied password and every lock is written to the audit
+log (audit.py), with the entry's ID but never its content (T17).
+
 close() may be called from another thread, such as the CLI's auto-lock timer
 (T15). Every method that uses the DEK or the entries holds the session's
 lock, and so does close(), which therefore waits for a save or a password
@@ -31,7 +34,8 @@ import threading
 from collections.abc import Iterable, Iterator
 
 from yunarpass import crypto, entries, policy, secrets_gen, vaultfile
-from yunarpass.clipboard import ClipboardGuard
+from yunarpass.audit import FAILURE, SUCCESS, AuditLog
+from yunarpass.clipboard import ClipboardError, ClipboardGuard
 from yunarpass.entries import EntryError, EntrySummary, EntryView, LoginEntry
 from yunarpass.storage import DataDir, StorageError, vault_file_name
 from yunarpass.vaultfile import Body, VaultFile, VaultFormatError
@@ -57,11 +61,20 @@ class VaultChangedError(StorageError):
 class Session:
     """The state of a logged-in user. Created by Accounts.login()."""
 
-    def __init__(self, vault: VaultFile, dek: bytearray, body: Body, data_dir: DataDir) -> None:
+    def __init__(
+        self,
+        vault: VaultFile,
+        dek: bytearray,
+        body: Body,
+        data_dir: DataDir,
+        *,
+        audit: AuditLog | None = None,
+    ) -> None:
         """Raises VaultFormatError if an entry in the body is malformed."""
         self.vault = vault
         self._dek = dek
         self._data_dir = data_dir
+        self._audit = AuditLog(data_dir) if audit is None else audit
         self._entries = _load(body)
         self._counter = body.counter
         self._lock = threading.Lock()
@@ -76,16 +89,19 @@ class Session:
         """How many times the vault has been saved; shown after login (T9)."""
         return self._counter
 
-    def close(self) -> None:
+    def close(self, reason: str = "command") -> None:
         """Wipe the DEK and drop the entries. Calling it again does nothing.
 
         Safe to call from any thread: it waits until a method that is using
-        the DEK has finished.
+        the DEK has finished. The reason (audit.REASONS) goes to the audit log.
         """
         with self._lock:
+            was_open = not self.closed
             crypto.wipe(self._dek)
             self._entries = {}
             self.closed = True
+        if was_open:
+            self._audit.record("lock", SUCCESS, user=self.username, reason=reason)
 
     # --- Reading ---------------------------------------------------------------------
 
@@ -129,7 +145,13 @@ class Session:
         interface (T25).
         """
         with self._open():
-            clipboard.copy(self._get(entry_id).password)
+            entry = self._get(entry_id)
+            try:
+                clipboard.copy(entry.password)
+            except ClipboardError:
+                self._log("entry.copy", FAILURE, entry.id)
+                raise
+            self._log("entry.copy", SUCCESS, entry.id)
 
     # --- Changing (each one saves) ---------------------------------------------------
 
@@ -139,7 +161,7 @@ class Session:
             entry = entries.new_login(
                 name, username=username, password=password, url=url, notes=notes
             )
-            self._save({**self._entries, entry.id: entry})
+            self._commit("entry.add", entry.id, {**self._entries, entry.id: entry})
             return entry.summary(self._short_ids()[entry.id])
 
     def update(
@@ -168,13 +190,15 @@ class Session:
                 notes=old.notes if notes is None else notes,
                 modified=entries.timestamp(),
             )  # every field is checked again
-            self._save({k: (new if k == old.id else entry) for k, entry in self._entries.items()})
+            changed = {k: (new if k == old.id else entry) for k, entry in self._entries.items()}
+            self._commit("entry.edit", old.id, changed)
 
     def remove(self, entry_id: str) -> None:
         """Delete an entry and save."""
         with self._open():
             old = self._get(entry_id)
-            self._save({k: entry for k, entry in self._entries.items() if k != old.id})
+            kept = {k: entry for k, entry in self._entries.items() if k != old.id}
+            self._commit("entry.rm", old.id, kept)
 
     def change_password(self, current: str, new: str) -> None:
         """Wrap the DEK under a new master password, and save (UC7).
@@ -238,6 +262,18 @@ class Session:
         # stay in their saved order, which is the order they were added in.
         ordered = sorted(chosen, key=lambda e: (entries.key(e.name), e.created))
         return [entry.summary(short[entry.id]) for entry in ordered]
+
+    def _log(self, event: str, outcome: str, entry_id: str, *, counter: int | None = None) -> None:
+        self._audit.record(event, outcome, user=self.username, entry=entry_id, counter=counter)
+
+    def _commit(self, event: str, entry_id: str, new_entries: dict[str, LoginEntry]) -> None:
+        """Save the new entries and log the change, whether it was saved or not."""
+        try:
+            self._save(new_entries)
+        except (StorageError, EntryError):
+            self._log(event, FAILURE, entry_id)
+            raise
+        self._log(event, SUCCESS, entry_id, counter=self._counter)
 
     def _save(self, new_entries: dict[str, LoginEntry]) -> None:
         """Encrypt the entries as the next version of the body and write the vault."""

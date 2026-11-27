@@ -15,6 +15,11 @@ authenticates (DESIGN.md §4, Login check).
 
 Errors meant for the user are AccountError, PolicyError and StorageError, whose
 messages are fixed and safe to show.
+
+Registrations, logins, password changes and recoveries go to the audit log
+(audit.py), whether they succeed or fail (T17). A failed attempt names the
+user only if that account exists: a password typed into the username field by
+mistake must not end up in the log.
 """
 
 import json
@@ -23,6 +28,7 @@ from collections.abc import Callable
 from typing import NoReturn
 
 from yunarpass import crypto, policy, secrets_gen, vaultfile
+from yunarpass.audit import FAILURE, SUCCESS, AuditLog
 from yunarpass.crypto import CryptoError, KdfParams
 from yunarpass.session import Session
 from yunarpass.storage import USERS_FILE, DataDir, StorageError, vault_file_name
@@ -123,9 +129,15 @@ def serialize_index(index: dict[str, str]) -> bytes:
 class Accounts:
     """The accounts of one data directory."""
 
-    def __init__(self, data_dir: DataDir, backoff: Backoff | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: DataDir,
+        backoff: Backoff | None = None,
+        audit: AuditLog | None = None,
+    ) -> None:
         self.data_dir = data_dir
         self.backoff = Backoff() if backoff is None else backoff
+        self.audit = AuditLog(data_dir) if audit is None else audit
 
     def _index(self) -> dict[str, str]:
         data = self.data_dir.read(USERS_FILE)
@@ -163,6 +175,7 @@ class Accounts:
             raise AccountError("that username is taken")
         index[username] = vault_id
         self.data_dir.write(USERS_FILE, serialize_index(index))
+        self.audit.record("register", SUCCESS, user=username)
         return secrets_gen.format_recovery_key(recovery_key)
 
     def login(self, username: str, password: str) -> Session:
@@ -172,6 +185,15 @@ class Accounts:
         fail the same way, after the same work: one Argon2id derivation (T4).
         Nothing in the vault is decrypted unless the password unwraps the DEK.
         """
+        try:
+            session = self._login(username, password)
+        except LoginError:
+            self.audit.record("login", FAILURE, user=self._known(username))
+            raise
+        self.audit.record("login", SUCCESS, user=username)
+        return session
+
+    def _login(self, username: str, password: str) -> Session:
         self.backoff.wait()
         vault = self._find_vault(username)
         if vault is None:
@@ -202,9 +224,11 @@ class Accounts:
         try:
             session.change_password(current, new)
         except CryptoError:
+            self.audit.record("passwd", FAILURE, user=session.username)
             self._delay()
             raise WrongPasswordError from None
         self.backoff.succeeded()
+        self.audit.record("passwd", SUCCESS, user=session.username)
 
     def recover(self, username: str, recovery_key: str, new_password: str) -> tuple[Session, str]:
         """Unlock the user's vault with the recovery key, and replace both secrets (UC8).
@@ -222,6 +246,15 @@ class Accounts:
         session is closed and nothing has changed.
         """
         policy.check_master_password(new_password)
+        try:
+            session, new_key = self._recover(username, recovery_key, new_password)
+        except LoginError:
+            self.audit.record("recover", FAILURE, user=self._known(username))
+            raise
+        self.audit.record("recover", SUCCESS, user=username)
+        return session, new_key
+
+    def _recover(self, username: str, recovery_key: str, new_password: str) -> tuple[Session, str]:
         self.backoff.wait()
         vault = self._find_vault(username)
         try:
@@ -239,7 +272,7 @@ class Accounts:
         try:
             new_key = session.recover(key, new_password)
         except BaseException:
-            session.close()
+            session.close("error")
             raise
         return session, new_key
 
@@ -247,7 +280,8 @@ class Accounts:
         """A session on the unlocked vault. Raises LoginError if its body does not open."""
         try:
             # The session checks every entry, as strictly as the file (T19).
-            return Session(vault, dek, vaultfile.open_body(vault, dek), self.data_dir)
+            body = vaultfile.open_body(vault, dek)
+            return Session(vault, dek, body, self.data_dir, audit=self.audit)
         except (CryptoError, VaultFormatError):
             crypto.wipe(dek)
             self._fail()
@@ -271,6 +305,15 @@ class Accounts:
         if vault.header.username != username or vault.header.vault_id != vault_id:
             return None
         return vault
+
+    def _known(self, username: str) -> str | None:
+        """The username if an account has it, else None: what a failure may log."""
+        if not isinstance(username, str) or not USERNAME.fullmatch(username):
+            return None
+        try:
+            return username if username in self._index() else None
+        except StorageError:
+            return None
 
     def _delay(self) -> None:
         self.backoff.failed()
