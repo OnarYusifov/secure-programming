@@ -566,9 +566,9 @@ def test_leaving_the_prompt_locks_the_vault(
     closed: list[Session] = []
     close = Session.close
 
-    def logged_close(self: Session) -> None:
+    def logged_close(self: Session, reason: str = "command") -> None:
         closed.append(self)
-        close(self)
+        close(self, reason)
 
     monkeypatch.setattr(Session, "close", logged_close)
     lines: list[Typed] = ["login", "alice"]
@@ -896,7 +896,7 @@ def test_locking_leaves_a_newer_copy_by_the_user_alone(
     for line in ("login", "add github", "copy github"):
         repl.execute(line)
     clipboard.backend.text = "something the user copied"
-    repl.lock()
+    repl.lock("")
     assert clipboard.backend.text == "something the user copied"
 
 
@@ -1313,7 +1313,7 @@ def test_a_copy_under_way_as_the_vault_locks_is_cleared_too(
     def copy_while_locking(text: str) -> None:
         # The vault locks on another thread, as on the auto-lock timer, just
         # as the password is about to be copied.
-        locker = threading.Thread(target=repl.lock)
+        locker = threading.Thread(target=repl.lock, args=("",))
         lockers.append(locker)
         locker.start()
         locker.join(timeout=0.2)
@@ -1469,3 +1469,139 @@ def test_an_id_start_shared_by_two_entries_is_refused_for_rm(
         "  3f9c0d2  mail    login\n"
         "To change or delete one of them, use its ID, for example: rm 3f9c0d1\n"
     ) in fake.text
+
+
+# --- The audit log (T17) -------------------------------------------------------------
+
+
+def audit_lines(accounts: Accounts) -> list[dict[str, object]]:
+    import json
+
+    text = (accounts.data_dir.path / storage.LOG_FILE).read_text("ascii")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def test_every_command_is_logged_and_no_secret_reaches_the_log(
+    run: Run, accounts: Accounts, idle: Idle
+) -> None:
+    note = "my pin is 4321"
+    fake = run(
+        # A password typed at the username prompt, then a wrong password.
+        "register",
+        "alice",
+        "",  # Enter once the recovery key is written down
+        "login",
+        PASSWORD,
+        "login",
+        "alice",
+        "login",
+        "alice",
+        "add github",
+        "alice@example.com",
+        "https://github.com",
+        note,
+        "list",
+        "show github",
+        "copy github",
+        "gen 24",
+        "edit github",
+        "",
+        "work@example.com",
+        "",
+        "",
+        "rm github",
+        "yes",
+        "passwd",
+        "passwd",
+        "lock",
+        secrets=[
+            PASSWORD,
+            PASSWORD,  # register
+            "not my password",  # login with the password as the username
+            "wrong password!",  # login, wrong password
+            PASSWORD,  # login
+            SECRET,
+            SECRET,  # add
+            "",  # edit keeps the password
+            "wrong password!",
+            NEW_PASSWORD,
+            NEW_PASSWORD,  # passwd, wrong current
+            PASSWORD,
+            NEW_PASSWORD,
+            NEW_PASSWORD,  # passwd
+        ],
+    )
+    (recovery_key,) = SHOWN_RECOVERY_KEY.findall(fake.text)
+    (key_fake,) = [
+        run(
+            "recover",
+            "alice",
+            "",
+            "quit",
+            secrets=[recovery_key, "yet another passphrase", "yet another passphrase"],
+        )
+    ]
+    (new_key,) = SHOWN_RECOVERY_KEY.findall(key_fake.text)
+    log_text = (accounts.data_dir.path / storage.LOG_FILE).read_text("ascii")
+    for secret in (
+        PASSWORD,
+        NEW_PASSWORD,
+        "yet another passphrase",
+        "not my password",
+        "wrong password",
+        SECRET,
+        recovery_key,
+        recovery_key.replace("-", ""),
+        new_key,
+        new_key.replace("-", ""),
+        "github",
+        "example.com",
+        note,
+    ):
+        assert secret not in log_text
+    events = [
+        (line["event"], line["outcome"], line.get("user"), line.get("reason"))
+        for line in audit_lines(accounts)
+    ]
+    assert events == [
+        ("register", "success", "alice", None),
+        ("login", "failure", None, None),  # the typed password is not logged as a user
+        ("login", "failure", "alice", None),
+        ("login", "success", "alice", None),
+        ("entry.add", "success", "alice", None),
+        ("entry.copy", "success", "alice", None),
+        ("entry.edit", "success", "alice", None),
+        ("entry.rm", "success", "alice", None),
+        ("passwd", "failure", "alice", None),
+        ("passwd", "success", "alice", None),
+        ("lock", "success", "alice", "command"),
+        ("recover", "success", "alice", None),
+        ("lock", "success", "alice", "exit"),
+    ]
+    changes = [line for line in audit_lines(accounts) if str(line["event"]).startswith("entry.")]
+    assert len({line["entry"] for line in changes}) == 1  # one entry, by its ID
+    assert [line.get("counter") for line in changes] == [1, None, 2, 3]
+
+
+@pytest.mark.usefixtures("alice")
+def test_the_auto_lock_is_logged(run: Run, accounts: Accounts, idle: Idle) -> None:
+    run("login", "alice", idle.wait(AUTO_LOCK_SECONDS + 1), "list", secrets=[PASSWORD])
+    assert [(line["event"], line.get("reason")) for line in audit_lines(accounts)][-1] == (
+        "lock",
+        "auto",
+    )
+
+
+def test_an_unexpected_error_is_logged_by_its_class_only(
+    run: Run, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: Repl, args: str) -> None:
+        raise OSError(5, "I/O error", r"C:\Users\alice\secret-path")
+
+    monkeypatch.setattr(Repl, "help", broken)
+    fake = run("help")
+    assert cli.GENERIC_ERROR in fake.text
+    assert "secret-path" not in fake.text
+    (line,) = audit_lines(accounts)
+    assert (line["event"], line["error"]) == ("error", "OSError")
+    assert "secret-path" not in (accounts.data_dir.path / storage.LOG_FILE).read_text("ascii")

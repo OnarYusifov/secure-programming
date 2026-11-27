@@ -16,6 +16,8 @@
   after the timeout, such as on a computer that slept, locks the vault before
   anything else happens.
 - An unexpected error becomes one generic message, never a traceback (T17).
+  The audit log gets only the name of its class, and so do errors on the
+  timer threads (audit.install_hooks).
   Ctrl-C cancels the command in progress; at the prompt, Ctrl-C and end of
   input exit cleanly.
 
@@ -33,7 +35,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from yunarpass import __version__, entries, policy, secrets_gen
+from yunarpass import __version__, audit, entries, policy, secrets_gen
 from yunarpass.autolock import IdleTimer
 from yunarpass.clipboard import (
     CallLater,
@@ -196,22 +198,25 @@ class Repl:
                     break
                 self.execute(line)
         finally:
-            self.lock()  # however the loop ends, the DEK is wiped
+            self._lock("exit")  # however the loop ends, the DEK is wiped
         return 0
 
-    def lock(self, args: str = "") -> None:
-        """The lock command, also run whenever the loop ends: back to the login prompt."""
+    def lock(self, args: str) -> None:
+        """The lock command: back to the login prompt."""
         _no_arguments("lock", args)
+        self._lock("command")
+
+    def _lock(self, reason: str) -> None:
         with self._state:
             session = self._detach()
         try:
-            self._close(session)
+            self._close(session, reason)
         except ClipboardError as error:
             self.say(f"Error: {error}.")
         if session is not None:
             self.say("Vault locked.")
 
-    def _close(self, session: Session | None) -> None:
+    def _close(self, session: Session | None, reason: str) -> None:
         """Wipe the session's DEK (T13), then clear our copy from the clipboard (T18).
 
         In this order: closing waits for a copy in progress to finish, and the
@@ -219,7 +224,7 @@ class Repl:
         ClipboardError, after the session is closed.
         """
         if session is not None:
-            session.close()
+            session.close(reason)
         self.clipboard.clear()
 
     # --- Auto-lock (UC6, T15) ----------------------------------------------------------
@@ -280,7 +285,7 @@ class Repl:
         # A clipboard error has nobody to go to here. The guard keeps its copy
         # and tries again at the next lock or at exit, which report errors.
         with contextlib.suppress(ClipboardError):
-            self._close(session)
+            self._close(session, "auto")
 
     def _report_auto_lock(self) -> bool:
         """Say once that the vault locked itself. Returns whether it had."""
@@ -325,7 +330,8 @@ class Repl:
             self.say("", "Cancelled.")
         except _SAFE_ERRORS as error:
             self.say(f"Error: {error}.")
-        except Exception:
+        except Exception as error:
+            self.accounts.audit.error(error)  # its class name, never its message
             self.say(GENERIC_ERROR)
 
     def register(self, args: str) -> None:
@@ -718,11 +724,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except StorageError as error:
         print(f"Error: {error}.", file=sys.stderr)
         return 1
+    audit.install_hooks(accounts.audit)
     try:
         return Repl(accounts).run()
     except KeyboardInterrupt:
         print()
         return 0
-    except Exception:
+    except Exception as error:
+        accounts.audit.error(error)
         print(GENERIC_ERROR, file=sys.stderr)
         return 1
