@@ -47,7 +47,7 @@ from yunarpass.clipboard import (
 )
 from yunarpass.entries import MASK, EntryError, EntrySummary, EntryView
 from yunarpass.policy import PolicyError
-from yunarpass.session import Session, VaultLockedError
+from yunarpass.session import AccessDeniedError, Session, VaultLockedError
 from yunarpass.storage import DataDir, StorageError
 from yunarpass.text import sanitize
 from yunarpass.users import AccountError, Accounts, LoginError
@@ -328,6 +328,10 @@ class Repl:
             command.run(words[1].strip() if len(words) > 1 else "")
         except (EOFError, KeyboardInterrupt):
             self.say("", "Cancelled.")
+        except AccessDeniedError as error:
+            # The session has closed itself; back to the login prompt.
+            self.say(f"Error: {error}.")
+            self._lock("not-owner")
         except _SAFE_ERRORS as error:
             self.say(f"Error: {error}.")
         except Exception as error:
