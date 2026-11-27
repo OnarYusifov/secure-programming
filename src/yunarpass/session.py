@@ -18,6 +18,15 @@ this session loaded or last saved. If another session of the same account
 saved in between (a second prompt, or the CLI and the GUI open together), the
 save is refused rather than overwriting that change (T28).
 
+Per-user access control: a session belongs to the account that logged in,
+and every operation checks that, deny by default, before it touches the DEK
+or an entry. users.json must still map this account to this vault, and the
+vault must name this account. If not, for example because the account was
+removed or its name now points at another vault, the operation is refused
+with AccessDeniedError, the session closes itself (the DEK is zeroed) and the
+refusal is logged. Entry IDs are looked up in this vault only, so an ID from
+another user's vault fails like an ID that does not exist.
+
 Every change, every copied password and every lock is written to the audit
 log (audit.py), with the entry's ID but never its content (T17).
 
@@ -31,7 +40,7 @@ or wrap the DEK under a key of zeros, and lose the vault for good.
 import contextlib
 import dataclasses
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from yunarpass import crypto, entries, policy, secrets_gen, vaultfile
 from yunarpass.audit import FAILURE, SUCCESS, AuditLog
@@ -58,6 +67,19 @@ class VaultChangedError(StorageError):
         )
 
 
+class AccessDeniedError(Exception):
+    """This account does not own the vault (any more). The message is safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this account does not own the vault any more, so it was locked; log in again"
+        )
+
+
+# Whether an account still owns a vault: (username, vault ID) -> bool.
+type OwnerCheck = Callable[[str, str], bool]
+
+
 class Session:
     """The state of a logged-in user. Created by Accounts.login()."""
 
@@ -68,10 +90,18 @@ class Session:
         body: Body,
         data_dir: DataDir,
         *,
+        owner: str,
+        owns: OwnerCheck,
         audit: AuditLog | None = None,
     ) -> None:
-        """Raises VaultFormatError if an entry in the body is malformed."""
+        """Raises VaultFormatError if an entry in the body is malformed.
+
+        owner is the account that logged in, and owns() tells whether an
+        account still owns a vault; Accounts asks users.json.
+        """
         self.vault = vault
+        self._owner = owner
+        self._owns = owns
         self._dek = dek
         self._data_dir = data_dir
         self._audit = AuditLog(data_dir) if audit is None else audit
@@ -82,7 +112,7 @@ class Session:
 
     @property
     def username(self) -> str:
-        return self.vault.header.username
+        return self._owner
 
     @property
     def counter(self) -> int:
@@ -244,7 +274,28 @@ class Session:
         with self._lock:
             if self.closed:
                 raise VaultLockedError
+            self._authorize()
             yield
+
+    def _authorize(self) -> None:
+        """Deny by default: refuse unless this account still owns this vault.
+
+        Called with the session's lock held. Any error while checking counts
+        as a refusal (fail securely).
+        """
+        header = self.vault.header
+        try:
+            owned = header.username == self._owner and self._owns(self._owner, header.vault_id)
+        except Exception:  # fail securely, whatever went wrong
+            owned = False
+        if owned:
+            return
+        crypto.wipe(self._dek)
+        self._entries = {}
+        self.closed = True
+        self._audit.record("access.denied", FAILURE, user=self._owner, reason="not-owner")
+        self._audit.record("lock", SUCCESS, user=self._owner, reason="not-owner")
+        raise AccessDeniedError
 
     def _get(self, entry_id: str) -> LoginEntry:
         """The entry with exactly this (full) ID."""

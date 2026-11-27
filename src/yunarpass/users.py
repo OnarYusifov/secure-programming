@@ -281,7 +281,15 @@ class Accounts:
         try:
             # The session checks every entry, as strictly as the file (T19).
             body = vaultfile.open_body(vault, dek)
-            return Session(vault, dek, body, self.data_dir, audit=self.audit)
+            return Session(
+                vault,
+                dek,
+                body,
+                self.data_dir,
+                owner=vault.header.username,  # _find_vault checked it is the one asked for
+                owns=self._owns,
+                audit=self.audit,
+            )
         except (CryptoError, VaultFormatError):
             crypto.wipe(dek)
             self._fail()
@@ -305,6 +313,10 @@ class Accounts:
         if vault.header.username != username or vault.header.vault_id != vault_id:
             return None
         return vault
+
+    def _owns(self, username: str, vault_id: str) -> bool:
+        """Whether users.json maps this account to this vault (access control)."""
+        return self._index().get(username) == vault_id
 
     def _known(self, username: str) -> str | None:
         """The username if an account has it, else None: what a failure may log."""
