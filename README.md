@@ -3,10 +3,9 @@
 A local, multi-user password manager for the terminal. Semester project for ICS0022 Secure
 Programming (TalTech, autumn 2026).
 
-Each user has their own vault, encrypted with a key derived from their master password. The vault
-also stores TOTP secrets and SSH private keys, so passwords, second factors and keys never lie
-around in plaintext files. A paper recovery key, shown once at registration, is the only way back
-in if the master password is forgotten.
+Each user has their own vault, encrypted with a key derived from their master password. A paper
+recovery key, shown once at registration, is the only way back in if the master password is
+forgotten. Key events go to a private audit log that never holds a secret.
 
 Design document: [DESIGN.md](DESIGN.md) (assets, architecture, threat model, crypto scheme,
 deviations as built, threat-to-code map). Progress notes per checkpoint: [PROGRESS.md](PROGRESS.md).
@@ -16,16 +15,20 @@ deviations as built, threat-to-code map). Progress notes per checkpoint: [PROGRE
 In scope:
 
 - Multi-user accounts on one machine, one encrypted vault file per user
-- Entries of three types: logins (username, password, URL, notes), TOTP secrets, SSH private keys
+- Login entries: name, username, password, URL and notes
 - Password generation with a CSPRNG
 - Copy to clipboard with automatic clearing
 - Auto-lock after inactivity
 - Master-password change and recovery with a paper recovery key
-- Loading an SSH key into the OS `ssh-agent` with a time limit, without writing it to disk
+- Per-user access control on every operation on the entries
+- A structured audit log of key events, without secrets
+- Keys kept in memory that is locked in RAM and overwritten after use
 
 Out of scope: browser integration, cloud sync, sharing entries between users, and protection
 against a compromised operating system or administrator-level malware (see the assumptions in
-[DESIGN.md](DESIGN.md#assumptions-and-out-of-scope)).
+[DESIGN.md](DESIGN.md#assumptions-and-out-of-scope)). TOTP secrets, SSH keys and a graphical
+interface were planned earlier and are not part of this version
+([DESIGN.md §6](DESIGN.md#6-as-built), D24).
 
 ## Commands
 
@@ -84,13 +87,9 @@ After unlocking (`yunarpass:<username>>` prompt):
 | Command | Action |
 |---|---|
 | `add <name>` | Add a login entry: prompts for username, password (masked; type `gen` to generate one), URL and notes |
-| `add-totp <name>` | Add a TOTP secret (Checkpoint 3) |
-| `add-ssh <name> <path>` | Import an SSH private key file into the vault (Checkpoint 3) |
 | `list` | List the entries: ID, name, type and username, never a password |
 | `show <name or ID>` | Show an entry; the password is always masked |
 | `copy <name or ID>` | Copy the password to the clipboard; cleared after 20 s, and kept out of the clipboard history on Windows |
-| `totp <name>` | Show the current TOTP code (Checkpoint 3) |
-| `ssh-load <name>` | Load the key into `ssh-agent` for 10 minutes (Checkpoint 3) |
 | `edit <name or ID>` | Edit an entry: Enter keeps a value, `-` clears it; the password prompt is masked and also accepts `gen` |
 | `rm <name or ID>` | Delete an entry, after showing it and asking you to type `yes` |
 | `gen [length]` | Generate a password (20 characters by default, 12 to 128) with letters, digits and symbols, and copy it to the clipboard; it is never printed |
@@ -150,12 +149,42 @@ is not run, and yunarpass tells you that the vault was locked instead. The idle 
 counting while the computer sleeps, so a laptop that went to sleep with the vault unlocked finds
 it locked when it wakes up. The 5 minutes are a fixed limit in the program.
 
-Checkpoint 2 delivers `register`, `login`, `recover`, the login entries (`add`, `list`, `show`,
-`edit`, `rm`), `copy`, `gen`, `passwd`, `lock` and auto-lock. Checkpoint 3 adds TOTP, SSH keys and a
-full-screen TUI (Textual) on top of the same core. `copy` was planned for Checkpoint 3 but moved
-into Checkpoint 2: the CP2 brief requires an interface that never prints passwords, and without
-printing, the clipboard is the only way to get a password out (see
-[DESIGN.md §6](DESIGN.md#6-as-built)).
+## Audit log, access control and memory
+
+**Audit log.** yunarpass writes key events to `audit.log` in the data directory, one JSON object
+per line: registrations, logins (failed ones too), locks, password changes, recoveries, every
+change to an entry, every copied password, refused operations and unexpected errors. For example:
+
+```
+{"time": "2026-11-27T15:02:09Z", "event": "login", "outcome": "success", "user": "alice"}
+{"time": "2026-11-27T15:03:40Z", "event": "entry.add", "outcome": "success", "user": "alice", "entry": "3f9c0d2e8a7b4c61a2e5f0b9d8c7a6e1", "counter": 4}
+```
+
+A line holds the time (UTC), the event, the outcome and only a few checked fields: the username,
+an entry's random ID, the save counter, a reason, or the class name of an error. It never holds a
+password, a recovery key, a key, or an entry's name, username, URL or notes. A failed login names
+the user only if that account exists, so a password typed into the username field by mistake never
+reaches the log. The log is owner-only like every other data file. At 1 MiB it is renamed to
+`audit.log.1`, which replaces the older one. If the log cannot be written, the command still
+completes.
+
+**Access control.** Each account reaches only its own vault: the vault is encrypted with that
+account's keys and bound to its username. Before every operation on the entries, and before
+`passwd`, yunarpass also checks that `users.json` still maps your account to the vault you
+unlocked. If the account was removed, or its name now points at another vault, the operation is
+refused, the vault locks itself and the refusal is logged. An entry ID from another user's vault is
+treated like an ID that does not exist.
+
+**Memory.** The keys (the key from the master password, the key from the recovery key and the
+vault's data key) live in buffers that are locked in RAM, so they are not written to the pagefile
+or swap, and are overwritten with zeros as soon as they are no longer needed. At startup yunarpass
+switches off crash dumps and Python's fault tracebacks. Python strings, such as the master password
+as typed and the decrypted entries, cannot be overwritten; they are dropped as soon as possible
+([DESIGN.md](DESIGN.md#vault-in-memory-a1-a2-a3), T13).
+
+`copy` was planned for Checkpoint 3 but moved into Checkpoint 2: the CP2 brief requires an
+interface that never prints passwords, and without printing, the clipboard is the only way to get a
+password out (see [DESIGN.md §6](DESIGN.md#6-as-built)).
 
 ## Download for Windows
 
@@ -192,8 +221,6 @@ and the demo; Linux is also supported and tested in CI.
 - For `copy` and `gen` on Linux: `wl-copy` and `wl-paste` (the `wl-clipboard` package, Wayland) or
   `xclip` (X11), installed in `/usr/bin`, `/bin` or `/usr/local/bin`; yunarpass does not search
   `PATH` for them. Windows and macOS need nothing extra.
-- For `ssh-load` (Checkpoint 3): OpenSSH with a running `ssh-agent` (on Windows: the *OpenSSH
-  Authentication Agent* service).
 
 Every dependency is installed from `requirements.txt` with `--require-hashes`, so pip refuses any
 file whose SHA-256 differs from the pinned one. The program itself is then installed with
@@ -260,6 +287,12 @@ pytest --cov
 ```
 
 `pytest --cov` measures branch coverage and fails below 80%; plain `pytest` skips the measurement.
+
+Before a commit or a push, `scripts/check.ps1` runs every check of the CI pipeline on your machine
+and stops at the first one that fails: ruff (lint and format), mypy, bandit, pip-audit, pytest with
+the 80% coverage floor, and gitleaks if it is installed. Run it from the repository root, after the
+install steps above (`.\scripts\check.ps1` in Windows PowerShell, `pwsh scripts/check.ps1`
+elsewhere).
 Locally it counts the other OS's code (Windows ACLs, POSIX modes) as not covered; CI applies the
 80% floor to the Windows and Linux runs combined.
 
@@ -306,5 +339,6 @@ locally as `gitleaks git --redact .`.
 | Checkpoint | Due | State |
 |---|---|---|
 | 1. Threat model and architecture | 25 Sep 2026 | Done: [DESIGN.md](DESIGN.md) |
-| 2. Core implemented | 30 Oct 2026 | Core requirements done: [PROGRESS.md](PROGRESS.md). Desktop GUI in progress |
-| 3. Near-final | 20 Nov 2026 | Not started |
+| 2. Core implemented | 30 Oct 2026 | Done: [PROGRESS.md](PROGRESS.md) |
+| 3. Near-final | 27 Nov 2026 | Done: [PROGRESS.md](PROGRESS.md), report draft in [REPORT.md](REPORT.md) |
+| Final report and code | 4 Dec 2026 | In progress |
