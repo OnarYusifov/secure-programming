@@ -178,14 +178,15 @@ def test_login_with_a_username_off_the_allow_list_fails_like_any_other(
 @pytest.mark.parametrize(
     "password",
     [
-        pytest.param("kq7#vb2!mz9p", id="shortest"),
+        pytest.param("kq7#vb2!mz9p4w%", id="shortest"),
         pytest.param("x" * policy.MAX_LENGTH, id="longest"),
-        pytest.param("  spaced out  ", id="surrounding-spaces"),
-        pytest.param("x" * 11 + "e\u0301", id="nfd-counts-after-nfc"),
+        pytest.param("   spaced out   ", id="surrounding-spaces"),
+        pytest.param("x" * 14 + "e\u0301", id="nfd-counts-after-nfc"),
         pytest.param(
-            "\u043f\u0430\u0440\u043e\u043b\u044c \U0001f511 \u4e2d\u6587\u5bc6\u7801", id="unicode"
+            "\u043f\u0430\u0440\u043e\u043b\u044c \U0001f511 \u4e2d\u6587\u5bc6\u7801 ok",
+            id="unicode",
         ),
-        pytest.param("{0}{1}%s%n%x!?", id="format-lookalikes"),
+        pytest.param("{0}{1}%s%n%x!?{}", id="format-lookalikes"),
     ],
 )
 def test_allowed_master_passwords(password: str) -> None:
@@ -195,11 +196,11 @@ def test_allowed_master_passwords(password: str) -> None:
 @pytest.mark.parametrize(
     ("password", "rule"),
     [
-        pytest.param("", "at least 12", id="empty"),
-        pytest.param("kq7#vb2!mz9", "at least 12", id="one-too-short"),
-        pytest.param("x" * 10 + "e\u0301", "at least 12", id="nfd-one-too-short"),
+        pytest.param("", "at least 15", id="empty"),
+        pytest.param("kq7#vb2!mz9p4w", "at least 15", id="one-too-short"),
+        pytest.param("x" * 13 + "e\u0301", "at least 15", id="nfd-one-too-short"),
         pytest.param("x" * (policy.MAX_LENGTH + 1), "at most 1024", id="one-too-long"),
-        pytest.param("Unbelievable", "most common", id="common-any-case"),
+        pytest.param("Films+Pic+Galeries", "most common", id="common-any-case"),
         *[
             pytest.param("correct horse" + char + "staple", "control character", id=name)
             for name, char in UNSAFE.items()

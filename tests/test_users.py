@@ -173,8 +173,8 @@ def test_a_taken_username_is_refused_and_the_first_account_is_unchanged(
 @pytest.mark.parametrize(
     ("password", "rule"),
     [
-        ("short", "at least 12"),
-        ("unbelievable", "most common"),
+        ("short", "at least 15"),
+        ("films+pic+galeries", "most common"),
         ("x" * 1025, "at most 1024"),
     ],
 )
@@ -637,7 +637,7 @@ def test_the_delay_is_shared_with_login(
     assert clock.log == [1, 2]
 
 
-@pytest.mark.parametrize("new", ["too short", "unbelievable", "x" * 1025])
+@pytest.mark.parametrize("new", ["too short", "films+pic+galeries", "x" * 1025])
 def test_a_new_password_against_the_policy_is_refused_before_any_work(
     accounts: Accounts,
     alice: Session,
@@ -789,7 +789,7 @@ def test_recovery_and_login_share_the_delay(accounts: Accounts, clock: FakeClock
     assert clock.log == [1, 2, 1]
 
 
-@pytest.mark.parametrize("new", ["too short", "unbelievable", "x" * 1025])
+@pytest.mark.parametrize("new", ["too short", "films+pic+galeries", "x" * 1025])
 def test_a_recovery_checks_the_new_password_before_the_key(
     accounts: Accounts, clock: FakeClock, monkeypatch: pytest.MonkeyPatch, new: str
 ) -> None:

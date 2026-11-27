@@ -11,11 +11,11 @@ from yunarpass.policy import PolicyError
 @pytest.mark.parametrize(
     "password",
     [
-        "a" * 12,
+        "a" * 15,
         "correct horse battery staple",
         "x" * policy.MAX_LENGTH,
-        chr(0xE9) * 12,  # 12 precomposed accented letters
-        "".join(map(chr, range(0x430, 0x43C))),  # 12 Cyrillic letters
+        chr(0xE9) * 15,  # 15 precomposed accented letters
+        "".join(map(chr, range(0x430, 0x43F))),  # 15 Cyrillic letters
     ],
 )
 def test_allowed_passwords(password: str) -> None:
@@ -25,15 +25,15 @@ def test_allowed_passwords(password: str) -> None:
 @pytest.mark.parametrize(
     ("password", "rule"),
     [
-        ("", "at least 12"),
-        ("a" * 11, "at least 12"),
-        # Six accented letters typed as letter + combining accent: twelve code
-        # points, but only six characters once normalized.
-        (("e" + chr(0x301)) * 6, "at least 12"),
+        ("", "at least 15"),
+        ("a" * 14, "at least 15"),
+        # Eight accented letters typed as letter + combining accent: sixteen
+        # code points, but only eight characters once normalized.
+        (("e" + chr(0x301)) * 8, "at least 15"),
         ("x" * (policy.MAX_LENGTH + 1), "at most 1024"),
-        ("unbelievable", "most common"),
-        ("UnBeLiEvAbLe", "most common"),
-        ("SCANDINAVIAN", "most common"),
+        ("films+pic+galeries", "most common"),
+        ("FiLmS+PiC+GaLeRiEs", "most common"),
+        ("FILMS+PIC+GALERIES", "most common"),
     ],
 )
 def test_refused_passwords_name_the_rule(password: str, rule: str) -> None:

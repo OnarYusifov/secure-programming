@@ -431,7 +431,7 @@ def test_register_creates_the_account_and_shows_the_recovery_key_once(
 def test_register_reads_passwords_only_at_masked_prompts(run: Run) -> None:
     fake = run("register", "alice", "", secrets=[PASSWORD, PASSWORD])
     assert fake.secret_prompts == [
-        "Master password (at least 12 characters): ",
+        "Master password (at least 15 characters): ",
         "Repeat the master password: ",
     ]
     assert "correct horse" not in fake.text
@@ -446,9 +446,11 @@ def test_register_refuses_two_different_passwords(run: Run, accounts: Accounts) 
 def test_register_refuses_a_weak_password_before_asking_for_it_again(
     run: Run, accounts: Accounts
 ) -> None:
-    fake = run("register", "alice", "register", "alice", secrets=["unbelievable", "too short"])
+    fake = run(
+        "register", "alice", "register", "alice", secrets=["Films+Pic+Galeries", "too short"]
+    )
     assert "Error: the master password is one of the 10 000 most common passwords." in fake.text
-    assert "Error: the master password must have at least 12 characters." in fake.text
+    assert "Error: the master password must have at least 15 characters." in fake.text
     assert len(fake.secret_prompts) == 2  # once per attempt, never the repeat prompt
     assert list(accounts.data_dir.path.iterdir()) == []
 
@@ -1022,7 +1024,7 @@ def test_passwd_changes_the_master_password(run: Run) -> None:
     assert fake.secret_prompts == [
         "Master password: ",
         "Current master password: ",
-        "New master password (at least 12 characters): ",
+        "New master password (at least 15 characters): ",
         "Repeat the new master password: ",
     ]
     assert (
@@ -1044,7 +1046,7 @@ def test_passwd_refuses_a_wrong_current_password(run: Run) -> None:
 
 @pytest.mark.usefixtures("alice")
 def test_passwd_checks_the_policy_before_asking_again(run: Run) -> None:
-    fake = unlocked(run, "passwd", secrets=[PASSWORD, "unbelievable"])
+    fake = unlocked(run, "passwd", secrets=[PASSWORD, "films+pic+galeries"])
     assert "Error: the master password is one of the 10 000 most common passwords.\n" in fake.text
     assert "Repeat the new master password: " not in fake.text
 
@@ -1082,7 +1084,7 @@ def test_recover_sets_a_new_password_and_shows_a_new_recovery_key(
     fake = run(*RECOVER, "", secrets=[old_key, *NEW_SECRETS])
     assert fake.secret_prompts == [
         "Recovery key: ",
-        "New master password (at least 12 characters): ",
+        "New master password (at least 15 characters): ",
         "Repeat the new master password: ",
     ]
     assert (
@@ -1121,7 +1123,7 @@ def test_a_failed_recovery_looks_the_same_whatever_the_cause(
 
 @pytest.mark.usefixtures("alice")
 def test_recover_checks_the_policy_before_asking_again(run: Run) -> None:
-    fake = run(*RECOVER, secrets=["A" * 32, "unbelievable"])
+    fake = run(*RECOVER, secrets=["A" * 32, "films+pic+galeries"])
     assert "Error: the master password is one of the 10 000 most common passwords.\n" in fake.text
     assert "Repeat the new master password: " not in fake.text
     assert "Checking" not in fake.text

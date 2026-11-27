@@ -1,6 +1,6 @@
 """Master-password policy (UC1, UC7; T1, T19).
 
-A master password has at least 12 and at most 1024 characters, and is not one
+A master password has at least 15 and at most 1024 characters, and is not one
 of the 10 000 most common passwords, compared without regard to case. Length
 is counted after NFC normalization, the form the KDF hashes, so an accented
 letter typed as two code points counts as one character.
@@ -21,7 +21,7 @@ from importlib import resources
 
 from yunarpass import text
 
-MIN_LENGTH = 12
+MIN_LENGTH = 15
 MAX_LENGTH = 1024
 COMMON_PASSWORDS_FILE = "common-passwords.txt"
 

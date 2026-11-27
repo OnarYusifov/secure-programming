@@ -56,7 +56,7 @@ Before unlocking:
 
 `register` asks for a username, then for the master password twice. A username has 3 to 32
 characters: lowercase letters a-z, digits, `_` and `-`, starting with a letter or a digit. The
-master password needs 12 to 1024 characters and must not be one of the 10 000 most common
+master password needs 15 to 1024 characters and must not be one of the 10 000 most common
 passwords (the [SecLists](https://github.com/danielmiessler/SecLists) list, shipped with the
 program, checked offline and ignoring case). Creating the vault takes a moment, because the key is
 derived with Argon2id. The recovery key is then printed once, as eight groups of four characters.
