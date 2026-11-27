@@ -491,6 +491,24 @@ def test_register_then_login_end_to_end(run: Run) -> None:
     assert "correct horse" not in fake.text
 
 
+def test_a_character_typed_as_a_surrogate_pair_is_joined(run: Run) -> None:
+    # Windows getpass gives an emoji as two UTF-16 code units. Joined, it is
+    # the same password as the emoji typed in one piece.
+    in_halves = PASSWORD + " 🔑"
+    whole = PASSWORD + " \U0001f511"
+    fake = run("register", "alice", "", "login", "alice", secrets=[in_halves, in_halves, whole])
+    assert "Vault unlocked. Saved 0 times.\n" in fake.text
+
+
+@pytest.mark.parametrize("lone", ["\ud83d", "\udd11", "\udd11\ud83d"])
+def test_a_lone_surrogate_at_a_masked_prompt_is_refused(
+    run: Run, accounts: Accounts, lone: str
+) -> None:
+    fake = run("register", "alice", secrets=[PASSWORD + lone])
+    assert "Error: the master password contains a control character.\n" in fake.text
+    assert "alice" not in accounts._index()
+
+
 # --- login (UC2) ---------------------------------------------------------------------
 
 

@@ -181,7 +181,7 @@ class Repl:
     def read_secret(self, prompt: str) -> str:
         """Read a secret at a masked prompt. Counts as activity, like read_line."""
         try:
-            return self.console.read_secret(prompt)
+            return _join_surrogate_pairs(self.console.read_secret(prompt))
         finally:
             self._input_arrived()
 
@@ -622,6 +622,17 @@ class Repl:
     def quit(self, args: str) -> None:
         _no_arguments("quit", args)
         self.running = False
+
+
+def _join_surrogate_pairs(text: str) -> str:
+    """Join each UTF-16 surrogate pair into the one character it encodes.
+
+    On Windows, getpass reads the console one UTF-16 code unit at a time, so a
+    character outside the Basic Multilingual Plane, such as an emoji, can come
+    in as two lone surrogates. Joined, it is the character the user typed. A
+    surrogate without its partner stays as it is, and the checks refuse it.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
 
 def _no_arguments(name: str, args: str) -> None:
