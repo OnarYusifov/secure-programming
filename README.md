@@ -194,6 +194,10 @@ with Python and every dependency inside. Download it from the
 it; the yunarpass prompt opens in a console window. Your data is stored in the same place as with
 the Python install (see [Build and run](#build-and-run)).
 
+The latest release, `v0.1.0`, is the Checkpoint 2 build. It does not have the audit log, the
+ownership check or the 15-character minimum for the master password. For the current version,
+install from source as [Build and run](#build-and-run) shows.
+
 The .exe is not code-signed, so the browser may say it is not commonly downloaded (choose to keep
 it), and Windows SmartScreen may say "Windows protected your PC" with an unknown publisher (choose
 **More info**, then **Run anyway**). If the window closes as soon as it opens, start the program
@@ -331,8 +335,13 @@ once, a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan over the wh
 type checks and tests on Ubuntu and Windows with Python 3.12 and 3.14, a coverage job that
 combines the four test runs and checks the 80% floor, and an `exe` job that builds `yunarpass.exe`
 on Windows, starts it once and keeps it on the run's page for seven days. The `ci-ok` job passes
-only when all of them pass, and `main` requires it. With gitleaks installed, the secret scan runs
-locally as `gitleaks git --redact .`.
+only when all of them pass.
+
+The GitHub Actions workflow is paused since 27 November 2026, so `main` does not require `ci-ok`
+now, and a pushed tag does not make a release. Before each push, run the same checks on your
+computer with `.\scripts\check.ps1`: ruff, mypy, bandit, pip-audit, and the tests with the 80%
+coverage floor. With gitleaks installed, the script also runs the secret scan. To start the
+pipeline again, run `gh workflow enable CI`.
 
 ## Status
 
@@ -340,5 +349,5 @@ locally as `gitleaks git --redact .`.
 |---|---|---|
 | 1. Threat model and architecture | 25 Sep 2026 | Done: [DESIGN.md](DESIGN.md) |
 | 2. Core implemented | 30 Oct 2026 | Done: [PROGRESS.md](PROGRESS.md) |
-| 3. Near-final | 27 Nov 2026 | Done: [PROGRESS.md](PROGRESS.md), report draft in [REPORT.md](REPORT.md) |
-| Final report and code | 4 Dec 2026 | In progress |
+| 3. Near-final | 27 Nov 2026 | Done: [PROGRESS.md](PROGRESS.md) |
+| Final report and code | 4 Dec 2026 | Done: [REPORT.md](REPORT.md) |
