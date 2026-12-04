@@ -1,12 +1,12 @@
 # yunarpass: a secure local password manager
 
-Project report (draft for Checkpoint 3)
+Project report
 
 ICS0022 Secure Programming, TalTech School of Information Technologies, autumn 2026
 
-Author: &lt;name&gt;, &lt;student code&gt;
+Author: Onarbay Yusifov, 245137IVSB
 
-Date: 27 November 2026
+Date: 4 December 2026
 
 ---
 
@@ -695,7 +695,7 @@ Table 9. Test suite by area (test functions; parametrized tests run several time
 | Interface | `test_cli.py`, `test_text.py`, `test_clipboard.py`, `test_autolock.py` | 151 | No password is ever printed; every printed line is sanitized; a full scripted session leaves no secret in the log; auto-lock after sleep |
 | Other | `test_secrets_gen.py`, `test_smoke.py` | 19 | The generator never imports `random`; every class can appear in every position |
 
-**Results.** On 27 November 2026 the suite had 494 test functions. With their parameters, 1351
+**Results.** On 4 December 2026 the suite had 494 test functions. With their parameters, 1351
 tests ran on Windows 11 with Python 3.14: 1347 passed, and 4 were skipped because they apply only to
 Linux or macOS. Branch coverage of this one run was 95% (1975 statements, 426 branches); the code
 that runs only on Linux counts as not covered on Windows. At Checkpoint 2 the same code paths also
